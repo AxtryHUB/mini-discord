@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Mini Discord (Hafif Ses & Ekran)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #1e1f22; color: #dbdee1; height: 100vh; display: flex; flex-direction: column; }
+    #login { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 12px; }
+    #login input { padding: 10px 14px; border-radius: 6px; border: 1px solid #3f4147; background: #2b2d31; color: #fff; width: 260px; font-size: 15px; }
+    button { padding: 10px 16px; border-radius: 6px; border: none; background: #5865f2; color: #fff; font-weight: 600; cursor: pointer; font-size: 14px; }
+    button:hover { background: #4752c4; }
+    button.danger { background: #da373c; }
+    button.danger:hover { background: #a12829; }
+    button.secondary { background: #3f4147; }
+    button.active { background: #23a559; }
+    #app { display: none; flex: 1; height: 100vh; }
+    .sidebar { width: 220px; background: #2b2d31; padding: 12px; display: flex; flex-direction: column; justify-content: space-between; border-right: 1px solid #1e1f22; }
+    .users h3 { font-size: 12px; color: #949ba4; text-transform: uppercase; margin-bottom: 8px; }
+    .user-item { padding: 6px 8px; border-radius: 4px; background: #35373c; margin-bottom: 6px; font-size: 14px; }
+    .controls { display: flex; flex-direction: column; gap: 6px; }
+    .main { flex: 1; display: flex; flex-direction: column; background: #313338; }
+    #videos { flex: 1; display: flex; flex-wrap: wrap; gap: 10px; padding: 12px; align-items: center; justify-content: center; overflow: auto; }
+    video { max-width: 100%; max-height: 75vh; border-radius: 8px; background: #000; border: 2px solid #3f4147; }
+    .chat { height: 200px; background: #2b2d31; border-top: 1px solid #1e1f22; display: flex; flex-direction: column; padding: 8px; }
+    #messages { flex: 1; overflow-y: auto; font-size: 14px; margin-bottom: 6px; display: flex; flex-direction: column; gap: 4px; }
+    .chat-input { display: flex; gap: 6px; }
+    .chat-input input { flex: 1; padding: 8px; border-radius: 6px; border: none; background: #383a40; color: #fff; }
+  </style>
+</head>
+<body>
+
+<div id="login">
+  <h2>⚡ Mini Discord</h2>
+  <input id="username" placeholder="Adın (ör: Samet)" />
+  <input id="roomId" placeholder="Oda Kodu (ör: oyun-odasi)" value="genel-oda" />
+  <button onclick="joinRoom()">Odaya Katıl</button>
+</div>
+
+<div id="app">
+  <div class="sidebar">
+    <div class="users">
+      <h3 id="roomTitle">Oda</h3>
+      <div id="userList"></div>
+    </div>
+    <div class="controls">
+      <button id="micBtn" class="active" onclick="toggleMic()">🎤 Mikrofon: Açık</button>
+      <button id="screenBtn" class="secondary" onclick="toggleScreen()">🖥️ Ekran Paylaş</button>
+      <button class="danger" onclick="location.reload()">Ayrıl</button>
+    </div>
+  </div>
+  <div class="main">
+    <div id="videos"></div>
+    <div class="chat">
+      <div id="messages"></div>
+      <div class="chat-input">
+        <input id="chatInput" placeholder="Mesaj yaz..." onkeypress="if(event.key==='Enter') sendMsg()" />
+        <button onclick="sendMsg()">Gönder</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  const socket = io();
+  let localAudioStream = null;
+  let screenStream = null;
+  let peers = {}; // socketId -> RTCPeerConnection
+  let micEnabled = true;
+
+  const rtcConfig = {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ]
+  };
+
+  async function joinRoom() {
+    const username = document.getElementById('username').value.trim() || 'Misafir';
+    const roomId = document.getElementById('roomId').value.trim() || 'genel-oda';
+
+    try {
+      localAudioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    } catch (e) {
+      alert('Mikrofon izni verilmedi, sadece dinleme modunda katılıyorsun.');
+    }
+
+    document.getElementById('login').style.display = 'none';
+    document.getElementById('app').style.display = 'flex';
+    document.getElementById('roomTitle').innerText = 'Oda: ' + roomId;
+    addUserToList('me', username + ' (Sen)');
+
+    socket.emit('join-room', roomId, username);
+  }
+
+  function addUserToList(id, name) {
+    if (document.getElementById('u-' + id)) return;
+    const div = document.createElement('div');
+    div.className = 'user-item';
+    div.id = 'u-' + id;
+    div.innerText = name;
+    document.getElementById('userList').appendChild(div);
+  }
+
+  function createPeer(targetId, initiator, username) {
+    if (peers[targetId]) return peers[targetId];
+    const pc = new RTCPeerConnection(rtcConfig);
+    peers[targetId] = pc;
+    addUserToList(targetId, username || 'Arkadaş');
+
+    // Sesimizi ekle
+    if (localAudioStream) {
+      localAudioStream.getTracks().forEach(track => pc.addTrack(track, localAudioStream));
+    }
+    // Eğer şu an ekran paylaşıyorsak onu da ekle
+    if (screenStream) {
+      screenStream.getTracks().forEach(track => pc.addTrack(track, screenStream));
+    }
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate) socket.emit('signal', { to: targetId, signal: { candidate: e.candidate } });
+    };
+
+    pc.ontrack = (e) => {
+      if (e.track.kind === 'audio') {
+        let audio = document.getElementById('audio-' + targetId);
+        if (!audio) {
+          audio = document.createElement('audio');
+          audio.id = 'audio-' + targetId;
+          audio.autoplay = true;
+          document.body.appendChild(audio);
+        }
+        audio.srcObject = e.streams[0];
+      } else if (e.track.kind === 'video') {
+        let vid = document.getElementById('vid-' + targetId);
+        if (!vid) {
+          vid = document.createElement('video');
+          vid.id = 'vid-' + targetId;
+          vid.autoplay = true;
+          vid.playsInline = true;
+          vid.controls = true;
+          document.getElementById('videos').appendChild(vid);
+        }
+        vid.srcObject = e.streams[0];
+        e.track.onended = () => vid.remove();
+      }
+    };
+
+    if (initiator) {
+      pc.onnegotiationneeded = async () => {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        socket.emit('signal', { to: targetId, signal: { sdp: pc.localDescription } });
+      };
+    }
+
+    return pc;
+  }
+
+  socket.on('existing-users', (users) => {
+    users.forEach(u => createPeer(u.id, true, u.username));
+  });
+
+  socket.on('user-joined', ({ id, username }) => {
+    createPeer(id, false, username);
+  });
+
+  socket.on('signal', async ({ from, signal, username }) => {
+    const pc = createPeer(from, false, username);
+    if (signal.sdp) {
+      await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+      if (signal.sdp.type === 'offer') {
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        socket.emit('signal', { to: from, signal: { sdp: pc.localDescription } });
+      }
+    } else if (signal.candidate) {
+      await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+    }
+  });
+
+  socket.on('user-left', (id) => {
+    if (peers[id]) { peers[id].close(); delete peers[id]; }
+    document.getElementById('u-' + id)?.remove();
+    document.getElementById('vid-' + id)?.remove();
+    document.getElementById('audio-' + id)?.remove();
+  });
+
+  function toggleMic() {
+    if (!localAudioStream) return;
+    micEnabled = !micEnabled;
+    localAudioStream.getAudioTracks().forEach(t => t.enabled = micEnabled);
+    const btn = document.getElementById('micBtn');
+    btn.innerText = micEnabled ? '🎤 Mikrofon: Açık' : '🔇 Mikrofon: Kapalı';
+    btn.className = micEnabled ? 'active' : 'danger';
+  }
+
+  async function toggleScreen() {
+    const btn = document.getElementById('screenBtn');
+    if (screenStream) {
+      screenStream.getTracks().forEach(t => t.stop());
+      screenStream = null;
+      btn.innerText = '🖥️ Ekran Paylaş';
+      btn.className = 'secondary';
+      return;
+    }
+    try {
+      screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 60 }, audio: true });
+      btn.innerText = '⏹️ Paylaşımı Durdur';
+      btn.className = 'active';
+      screenStream.getTracks().forEach(track => {
+        Object.values(peers).forEach(pc => pc.addTrack(track, screenStream));
+        track.onended = () => {
+          screenStream = null;
+          btn.innerText = '🖥️ Ekran Paylaş';
+          btn.className = 'secondary';
+        };
+      });
+    } catch (e) {}
+  }
+
+  function sendMsg() {
+    const input = document.getElementById('chatInput');
+    if (!input.value.trim()) return;
+    socket.emit('chat-message', input.value.trim());
+    input.value = '';
+  }
+
+  socket.on('chat-message', ({ username, text, time }) => {
+    const div = document.createElement('div');
+    div.innerHTML = `<span style="color:#949ba4;font-size:12px;">[${time}]</span> <b>${username}:</b> ${text}`;
+    const box = document.getElementById('messages');
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  });
+</script>
+</body>
+</html>
