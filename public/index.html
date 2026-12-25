@@ -125,19 +125,22 @@
 
     pc.ontrack = (e) => {
       if (e.track.kind === 'audio') {
-        let audio = document.getElementById('audio-' + targetId);
+        const audioId = 'audio-' + targetId + '-' + e.track.id;
+        let audio = document.getElementById(audioId);
         if (!audio) {
           audio = document.createElement('audio');
-          audio.id = 'audio-' + targetId;
+          audio.id = audioId;
           audio.autoplay = true;
           document.body.appendChild(audio);
         }
-        audio.srcObject = e.streams[0];
+        audio.srcObject = new MediaStream([e.track]);
+        e.track.onended = () => audio.remove();
       } else if (e.track.kind === 'video') {
-        let vid = document.getElementById('vid-' + targetId);
+        const vidId = 'vid-' + targetId;
+        let vid = document.getElementById(vidId);
         if (!vid) {
           vid = document.createElement('video');
-          vid.id = 'vid-' + targetId;
+          vid.id = vidId;
           vid.autoplay = true;
           vid.playsInline = true;
           vid.controls = true;
